@@ -1,0 +1,140 @@
+# CareFlow Mobile - CI pipeline
+# Stages: Lint -> Unit tests + coverage (JDK 17 and 21) -> Build debug APK -> (optional) Discord alert
+
+name: CareFlow Mobile CI
+
+on:
+  push:
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:        # lets you re-run the pipeline by hand from the Actions tab
+
+permissions:
+  contents: read
+
+concurrency:              # a new push cancels the old run of the same branch
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: 1. Lint (code quality)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17 with Gradle cache
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Make gradlew executable
+        run: chmod +x gradlew
+
+      - name: Run Android Lint
+        run: ./gradlew lintDebug --stacktrace
+
+      - name: Upload lint report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lint-report
+          path: app/build/reports/lint-results-debug.*
+          if-no-files-found: ignore
+
+  unit-tests:
+    name: 2. Unit tests + coverage (JDK ${{ matrix.java }})
+    needs: lint
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        java: [ "17", "21" ]
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up JDK ${{ matrix.java }} with Gradle cache
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java }}
+          cache: gradle
+
+      - name: Make gradlew executable
+        run: chmod +x gradlew
+
+      - name: Run unit tests with coverage
+        run: ./gradlew testDebugUnitTest createDebugUnitTestCoverageReport --stacktrace
+
+      - name: Check coverage (minimum 70%)
+        run: python3 .github/scripts/check_coverage.py 70
+
+      - name: Upload test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-report-jdk${{ matrix.java }}
+          path: app/build/reports/tests/testDebugUnitTest/
+          if-no-files-found: ignore
+
+      - name: Upload coverage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-report-jdk${{ matrix.java }}
+          path: app/build/reports/coverage/
+          if-no-files-found: ignore
+
+  build:
+    name: 3. Build debug APK
+    needs: unit-tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17 with Gradle cache
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Make gradlew executable
+        run: chmod +x gradlew
+
+      - name: Build debug APK
+        run: ./gradlew assembleDebug --stacktrace
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: careflow-mobile-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Write APK size to the run summary
+        run: echo "### Debug APK built ($(du -h app/build/outputs/apk/debug/app-debug.apk | cut -f1))" >> "$GITHUB_STEP_SUMMARY"
+
+  notify:
+    name: 4. Discord alert (optional)
+    needs: [ lint, unit-tests, build ]
+    if: always()
+    runs-on: ubuntu-latest
+    env:
+      DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+      RESULT: ${{ (needs.lint.result == 'success' && needs.unit-tests.result == 'success' && needs.build.result == 'success') && 'passed' || 'failed' }}
+    steps:
+      - name: Send the result to Discord
+        if: env.DISCORD_WEBHOOK != ''
+        run: |
+          MESSAGE="CareFlow Mobile CI ${RESULT} on ${GITHUB_REF_NAME}: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          jq -n --arg content "$MESSAGE" '{content: $content}' | curl -sS -H "Content-Type: application/json" -d @- "$DISCORD_WEBHOOK"
+
+      - name: No Discord secret
+        if: env.DISCORD_WEBHOOK == ''
+        run: echo "DISCORD_WEBHOOK secret is not set, so no alert was sent. Pipeline result - ${RESULT}"

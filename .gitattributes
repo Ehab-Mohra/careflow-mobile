@@ -1,0 +1,5 @@
+# Keep Unix line endings for the Gradle wrapper script (needed on the Linux runner)
+gradlew text eol=lf
+*.bat text eol=crlf
+*.jar binary
+*.png binary

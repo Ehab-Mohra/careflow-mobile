@@ -1,0 +1,22 @@
+# Gradle and Android build output
+.gradle/
+build/
+/app/build/
+local.properties
+captures/
+.externalNativeBuild/
+.cxx/
+
+# IDE files
+.idea/
+*.iml
+.vscode/
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Never commit signing keys or secrets
+*.jks
+*.keystore
+google-services.json
